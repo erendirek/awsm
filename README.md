@@ -303,6 +303,24 @@ src/awsm/
 tests/            pytest suite (unit, CLI, real shell and AWS CLI integration)
 ```
 
+### Releasing
+
+1. Bump `version` in `pyproject.toml` and `src/awsm/__init__.py`, run the tests, commit.
+2. Tag and push: `git tag -a vX.Y.Z -m "awsm X.Y.Z" && git push origin main vX.Y.Z`
+3. Build the wheel and attach it to a GitHub release:
+   ```bash
+   uv build --wheel
+   gh release create vX.Y.Z dist/awsm-X.Y.Z-py3-none-any.whl --title "awsm X.Y.Z"
+   ```
+4. Regenerate the Homebrew formula and push the tap:
+   ```bash
+   uv run --with packaging python scripts/brew_formula.py > "$(brew --repository erendirek/tap)/Formula/awsm.rb"
+   brew audit --strict erendirek/tap/awsm && brew reinstall erendirek/tap/awsm && brew test erendirek/tap/awsm
+   git -C "$(brew --repository erendirek/tap)" commit -am "awsm X.Y.Z" && git -C "$(brew --repository erendirek/tap)" push
+   ```
+
+The formula installs prebuilt wheels, so every runtime dependency must ship a pure-Python (`py3-none-any`) wheel. The script stops if one doesn't.
+
 ## License
 
 [MIT](LICENSE)
