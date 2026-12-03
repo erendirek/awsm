@@ -23,6 +23,7 @@ app = typer.Typer(
     help="Multi-account AWS credentials with cached MFA sessions.",
     no_args_is_help=False,
     add_completion=False,
+    context_settings={"help_option_names": ["-h", "--help"]},
     rich_markup_mode="rich",
 )
 out = Console()               # data (ls, whoami): stdout
@@ -33,6 +34,25 @@ MFA_ARN_RE = re.compile(r"^arn:aws[a-z-]*:iam::(\d{12}):mfa/.+$")
 ENV_CREDS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
              "AWS_SECURITY_TOKEN", "AWS_CREDENTIAL_EXPIRATION")
 UNSET_ENV_CREDS = "unset " + " ".join(ENV_CREDS)
+
+DEFAULT_DURATION = 90 * 60
+MIN_DURATION, MAX_DURATION = 900, 36 * 3600  # GetSessionToken limits for IAM users
+DURATION_HELP = "MFA session length, e.g. 8h, 90m, 1h30m or seconds (15m-36h, default 1h30m)"
+_DURATION_RE = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$")
+
+
+def _parse_duration(value: Optional[str]) -> Optional[int]:
+    """Typer callback: '8h' / '90m' / '1h30m' / '3600' -> seconds."""
+    if value is None:
+        return None
+    m = _DURATION_RE.match(value.strip().lower())
+    if not value.strip() or not m or not any(m.groups()):
+        raise typer.BadParameter("use a form like 8h, 90m, 1h30m or 3600")
+    h, mi, se = (int(g or 0) for g in m.groups())
+    secs = h * 3600 + mi * 60 + se
+    if not MIN_DURATION <= secs <= MAX_DURATION:
+        raise typer.BadParameter("must be between 15m and 36h")
+    return secs
 
 
 # ---------------------------------------------------------------- helpers
@@ -147,7 +167,7 @@ def add(
     no_mfa: bool = typer.Option(False, "--no-mfa", help="Account does not use MFA"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before overwriting"),
 ):
-    """Add an account (keys go to the macOS Keychain, not to a file)."""
+    """Add an account (keys go to the OS keychain, not to a file)."""
     from botocore.exceptions import BotoCoreError, ClientError
 
     from awsm import secrets
@@ -242,7 +262,8 @@ def _detect_mfa(key_id: str, secret: str, region: str, arn: str) -> Optional[str
     if len(devices) > 1:
         for i, d in enumerate(devices, 1):
             err.print(f"  {i}) {d}")
-        i = typer.prompt("Which MFA device", type=int, default=1, err=True)
+        i = typer.prompt("Which MFA device", type=typer.IntRange(1, len(devices)),
+                         default=1, err=True)
         return devices[i - 1]
     v = typer.prompt("MFA ARN (empty = no MFA)", default="", show_default=False, err=True).strip()
     return v or None
@@ -252,12 +273,13 @@ def _detect_mfa(key_id: str, secret: str, region: str, arn: str) -> Optional[str
 def login(
     names: Optional[List[str]] = typer.Argument(None, help="Accounts (default: active profile)"),
     code: Optional[str] = typer.Option(None, "--code", "-c", help="MFA code (prompted if omitted)"),
-    duration: int = typer.Option(
-        43200, "--duration", "-d", min=900, max=129600, help="Session seconds (default 12h, max 36h)"
+    duration: Optional[str] = typer.Option(
+        None, "--duration", "-d", callback=_parse_duration, help=DURATION_HELP + "; implies --force"
     ),
-    force: bool = typer.Option(False, "--force", help="Renew even if the session is still valid"),
+    force: bool = typer.Option(False, "--force", "-f", help="Renew even if the session is still valid"),
 ):
     """Start an MFA session. Several names = one code prompt per account."""
+    force = force or duration is not None
     names = names or [_resolve_name(None)]
     if code and len(names) > 1:
         _fail("--code can only be used with a single account")
@@ -270,19 +292,24 @@ def login(
             err.print(f"[green]✓[/green] {name} already has a session "
                       f"({_fmt_left(store.remaining(name))} left, --force to renew)")
             continue
-        _do_login(name, acc, code, duration)
+        _do_login(name, acc, code, duration or DEFAULT_DURATION)
 
 
 @app.command()
 def use(
     name: str = typer.Argument(..., help="Account to switch to"),
     code: Optional[str] = typer.Option(None, "--code", "-c", help="MFA code if a login is needed"),
-    duration: int = typer.Option(43200, "--duration", "-d", min=900, max=129600),
+    duration: Optional[str] = typer.Option(
+        None, "--duration", "-d", callback=_parse_duration,
+        help=DURATION_HELP + "; renews a still-valid session",
+    ),
+    force: bool = typer.Option(False, "--force", "-f", help="Renew the MFA session even if still valid"),
 ):
     """Switch the current shell to NAME (logs in first if the MFA session expired)."""
     acc = _require(name)
-    if acc.get("mfa_arn") and not store.load_session(name):
-        _do_login(name, acc, code, duration)
+    renew = force or duration is not None
+    if acc.get("mfa_arn") and (renew or not store.load_session(name)):
+        _do_login(name, acc, code, duration or DEFAULT_DURATION)
     store.set_current(name)
     if sys.stdout.isatty():
         err.print("[yellow]Shell integration is not loaded, so this terminal was not switched.[/yellow]\n"
@@ -381,6 +408,8 @@ def rm(name: str, yes: bool = typer.Option(False, "--yes", "-y")):
     if store.get_current() == name:
         store.set_current(None)
     err.print(f"[green]✓[/green] Removed {name}")
+    if os.environ.get("AWS_PROFILE") == name:
+        err.print("  This shell still has AWS_PROFILE set to it. Run: [cyan]awsm off[/cyan]")
 
 
 @app.command()
@@ -423,6 +452,10 @@ SHELL_INIT = r'''
 awsm() {
   case "$1" in
     use|off)
+      local __awsm_a
+      for __awsm_a in "$@"; do
+        case "$__awsm_a" in -h|--help) command awsm "$@"; return $? ;; esac
+      done
       local __awsm_out
       __awsm_out="$(command awsm "$@")" || return $?
       eval "$__awsm_out"

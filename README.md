@@ -22,6 +22,8 @@ awsm use acme-prod
 aws s3 ls
 ```
 
+MFA sessions last **1.5 hours** by default. Want a full working day? Ask for it when switching: `awsm use acme-prod -d 8h` (anything from `15m` to `36h`).
+
 The name (`acme-prod` here) is just a label you pick for the account. It also becomes the AWS profile name, so `aws --profile acme-prod` works too.
 
 Add more accounts the same way and switch whenever you like:
@@ -29,20 +31,20 @@ Add more accounts the same way and switch whenever you like:
 ```console
 $ awsm use acme-staging
 MFA code for acme-staging: 123456
-✓ acme-staging (222222222222, eu-central-1, 11h 59m)
+✓ acme-staging (222222222222, eu-central-1, 1h 29m)
 
 $ awsm use acme-prod                 # no code: the acme-prod session is still valid
-✓ acme-prod (111111111111, us-east-1, 11h 42m)
+✓ acme-prod (111111111111, us-east-1, 1h 12m)
 
 $ awsm
    NAME          ACCOUNT        REGION        MFA    SESSION
-*  acme-prod     111111111111   us-east-1     alice  11h 42m left
-   acme-staging  222222222222   eu-central-1  alice  11h 59m left
+*  acme-prod     111111111111   us-east-1     alice  1h 12m left
+   acme-staging  222222222222   eu-central-1  alice  1h 29m left
 ```
 
 ## Features
 
-- **One MFA prompt per account per session.** Sessions are cached separately for each account and last 12 hours by default (up to 36).
+- **One MFA prompt per account per session.** Sessions are cached separately for each account and last 1.5 hours by default. Pass `-d 8h` (up to `36h`) for longer.
 - **Works with every AWS tool.** Each account is a standard AWS profile, so the AWS CLI, Terraform, kubectl and any SDK pick up credentials on their own.
 - **Leaves your config alone.** awsm never touches `[default]`, SSO or other profiles in `~/.aws/config`.
 - **Keys stay out of plain text.** Long-term access keys live in the OS keychain.
@@ -154,13 +156,16 @@ If a profile with the same name already exists in `~/.aws/config` (for example a
 
 Commands that take an optional `NAME` default to the active profile.
 
-Common options:
+Common options (every command also takes `-h` / `--help`):
 
 ```bash
 awsm use acme-prod -c 123456        # pass the MFA code as an argument
-awsm login acme-prod -d 129600      # 36 h session (min 900 s, default 43200 s = 12 h)
-awsm login acme-prod --force        # renew even if the session is still valid
+awsm use acme-prod -d 8h            # 8 hour session; renews the current one if still valid
+awsm login acme-prod -d 36h         # longest allowed session (15m to 36h, default 1h30m)
+awsm login acme-prod -f             # renew with the default length even if still valid
 ```
+
+Durations accept `8h`, `90m`, `1h30m` or plain seconds.
 
 ## Using with other tools
 
@@ -179,6 +184,36 @@ env $(aws configure export-credentials --profile acme-prod --format env-no-expor
 ```
 
 Avoid exporting credentials into your shell with `eval`. Environment credentials override `AWS_PROFILE` in every SDK. `awsm use` clears them for you.
+
+### Assuming roles
+
+Put a role profile on top of an awsm account. The MFA session is used as the source, so roles that require MFA work without another prompt:
+
+```ini
+# ~/.aws/config
+[profile acme-prod-admin]
+role_arn = arn:aws:iam::333333333333:role/Admin
+source_profile = acme-prod
+```
+
+```bash
+awsm use acme-prod                       # MFA once
+aws s3 ls --profile acme-prod-admin      # assumes the role with the MFA session
+```
+
+Don't add `mfa_serial` to the role profile. If you do, the AWS CLI asks for a code again.
+
+### Docker and apps outside your shell
+
+`AWS_PROFILE` only exists in shells where you ran `awsm use`. Two cases need extra setup:
+
+- **Docker containers** can't run awsm, so pass temporary credentials in:
+  ```bash
+  env $(aws configure export-credentials --profile acme-prod --format env-no-export) \
+    docker run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+    amazon/aws-cli sts get-caller-identity
+  ```
+- **IDE plugins, GUI apps and cron jobs** don't read your shell. Set the profile name in the tool's own settings, or put `AWS_PROFILE=acme-prod` in the job.
 
 ## Files
 
@@ -219,7 +254,7 @@ awsm only edits the profiles it manages. Everything else in `~/.aws` is preserve
 
 ## Platform support
 
-Developed and tested on macOS with zsh. Keychain access uses [keyring](https://pypi.org/project/keyring/), which also supports Windows Credential Locker and the Linux Secret Service. Linux and Windows should work but are untested. The shell integration supports zsh and bash.
+Developed and tested on macOS with zsh. Keychain access uses [keyring](https://pypi.org/project/keyring/), which also supports Windows Credential Locker and the Linux Secret Service. Linux and Windows should work but are untested. The shell integration supports zsh and bash; fish is not supported yet.
 
 ## Development
 
