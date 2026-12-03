@@ -2,7 +2,7 @@
 
 Every account becomes a normal AWS profile whose credentials come from
 `credential_process = awsm _creds NAME`. Switching accounts is just
-AWS_PROFILE; nothing ever depends on or overwrites [default].
+AWS_PROFILE; nothing ever depends on or overwrites [default] unless asked to (`awsm default`).
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from typing import List, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from awsm import awsfiles, store
@@ -58,7 +59,7 @@ def _parse_duration(value: Optional[str]) -> Optional[int]:
 # ---------------------------------------------------------------- helpers
 
 def _fail(msg: str, code: int = 1) -> "typer.Exit":
-    err.print(f"[red]✗[/red] {msg}")
+    err.print(f"[red]✗[/red] {escape(msg)}")
     raise typer.Exit(code)
 
 
@@ -108,9 +109,54 @@ def _fmt_left(td: timedelta | None) -> str:
     return f"{mins // 60}h {mins % 60:02d}m"
 
 
+# ---------------------------------------------------------------- prompts
+#
+# Click's prompt()/confirm() write part of the prompt (and, under a test runner,
+# the echoed input) to stdout even with err=True. `awsm use` stdout is eval'd by
+# the shell, so prompts here only ever touch stderr and stdin.
+
+def _ask(text: str, default: Optional[str] = None, hide: bool = False) -> str:
+    suffix = f" [{default}]" if default else ""
+    sys.stderr.write(f"{text}{suffix}: ")
+    sys.stderr.flush()
+    if hide and sys.stdin.isatty():
+        import getpass
+
+        value = getpass.getpass("", stream=sys.stderr)
+    else:
+        line = sys.stdin.readline()
+        if not line:  # EOF
+            sys.stderr.write("\n")
+            raise typer.Abort()
+        value = line.rstrip("\r\n")
+        if hide:
+            sys.stderr.write("\n")
+    value = value.strip()
+    return value if value or default is None else default
+
+
+def _confirm(text: str) -> None:
+    """Ask a yes/no question (default no); abort unless the answer is yes."""
+    if _ask(f"{text} [y/N]").lower() not in ("y", "yes"):
+        raise typer.Abort()
+
+
+def _choose(text: str, count: int) -> int:
+    while True:
+        v = _ask(text, default="1")
+        if v.isdigit() and 1 <= int(v) <= count:
+            return int(v)
+        err.print(f"[yellow]Enter a number from 1 to {count}[/yellow]")
+
+
+def _stdout_is_tty() -> bool:
+    """True when `awsm use` runs without the shell wrapper (nothing will eval its output)."""
+    return sys.stdout.isatty()
+
+
 def _prompt_code(name: str) -> str:
     while True:
-        code = typer.prompt(f"MFA code for {name}", err=True).strip()
+        code = _ask(f"MFA code for {name}")
         if re.fullmatch(r"\d{6}", code):
             return code
         err.print("[yellow]Code must be 6 digits[/yellow]")
@@ -153,6 +199,23 @@ def _do_login(name: str, acc: dict, code: Optional[str], duration: int) -> None:
     )
 
 
+def _make_default(name: str, acc: dict, yes: bool) -> None:
+    """Point [default] at NAME, confirming before the user's own [default] is stashed."""
+    first_time = not awsfiles.default_backup_exists() and awsfiles.get_default() is None
+    if first_time and not yes:
+        existing = awsfiles.original_default_credentials()
+        if existing:
+            _confirm(
+                f"Your [default] profile currently uses: {', '.join(existing)}.\n"
+                "awsm will back it up and replace it (undo with `awsm default --reset`). Continue?"
+            )
+    awsfiles.set_default(name, acc["region"])
+    err.print(f"[green]✓[/green] \\[default] now uses [bold]{name}[/bold]")
+    if acc.get("mfa_arn") and not store.load_session(name):
+        err.print(f"  No active MFA session yet. Tools outside your shell can't prompt for a code, "
+                  f"so run: [cyan]awsm login {name}[/cyan]")
+
+
 # ---------------------------------------------------------------- commands
 
 @app.command()
@@ -180,13 +243,12 @@ def add(
     extra = awsfiles.profile_extra_keys(name)
     if not yes:
         if store.get_account(name):
-            typer.confirm(f"'{name}' already exists in awsm. Replace it?", abort=True, err=True)
+            _confirm(f"'{name}' already exists in awsm. Replace it?")
         elif state == "foreign" and (from_profile != name or extra):
             detail = f" (it has: {', '.join(extra)})" if extra else ""
-            typer.confirm(
+            _confirm(
                 f"Profile '{name}' already exists in your AWS config{detail} and will be "
-                "replaced. Continue?",
-                abort=True, err=True,
+                "replaced. Continue?"
             )
 
     # Keys
@@ -198,9 +260,11 @@ def add(
         key_id, secret = keys
         region = region or awsfiles.read_profile_region(from_profile)
     else:
-        key_id = typer.prompt("Access key ID", err=True).strip()
-        secret = typer.prompt("Secret access key", hide_input=True, err=True).strip()
-    region = region or typer.prompt("Region", default="eu-central-1", err=True).strip()
+        key_id = _ask("Access key ID")
+        secret = _ask("Secret access key", hide=True)
+        if not key_id or not secret:
+            _fail("Access key ID and secret are required")
+    region = region or _ask("Region", default="eu-central-1")
 
     # Who do these keys belong to?
     try:
@@ -233,6 +297,8 @@ def add(
     store.save_accounts(accounts)
     store.delete_session(name)
     awsfiles.install_profile(name, region)
+    if awsfiles.get_default() == name:
+        awsfiles.set_default(name, region)
     if from_profile and from_profile != name:
         awsfiles.remove_static_keys(from_profile)
 
@@ -255,18 +321,15 @@ def _detect_mfa(key_id: str, secret: str, region: str, arn: str) -> Optional[str
             iam = _client("iam", key_id, secret, region)
             devices = [d["SerialNumber"] for d in iam.list_mfa_devices(UserName=user)["MFADevices"]]
         except (ClientError, BotoCoreError) as e:
-            err.print(f"[yellow]Could not list MFA devices ({_aws_error(e)})[/yellow]")
+            err.print(f"[yellow]Could not list MFA devices ({escape(_aws_error(e))})[/yellow]")
     if len(devices) == 1:
         err.print(f"[green]✓[/green] Found MFA device {devices[0]}")
         return devices[0]
     if len(devices) > 1:
         for i, d in enumerate(devices, 1):
             err.print(f"  {i}) {d}")
-        i = typer.prompt("Which MFA device", type=typer.IntRange(1, len(devices)),
-                         default=1, err=True)
-        return devices[i - 1]
-    v = typer.prompt("MFA ARN (empty = no MFA)", default="", show_default=False, err=True).strip()
-    return v or None
+        return devices[_choose("Which MFA device", len(devices)) - 1]
+    return _ask("MFA ARN (empty = no MFA)") or None
 
 
 @app.command()
@@ -304,20 +367,51 @@ def use(
         help=DURATION_HELP + "; renews a still-valid session",
     ),
     force: bool = typer.Option(False, "--force", "-f", help="Renew the MFA session even if still valid"),
+    global_: bool = typer.Option(
+        False, "--global", "-g",
+        help="Also make NAME the \\[default] profile (for IDEs, GUI apps, cron)",
+    ),
 ):
     """Switch the current shell to NAME (logs in first if the MFA session expired)."""
     acc = _require(name)
     renew = force or duration is not None
     if acc.get("mfa_arn") and (renew or not store.load_session(name)):
         _do_login(name, acc, code, duration or DEFAULT_DURATION)
+    if global_:
+        _make_default(name, acc, yes=False)
     store.set_current(name)
-    if sys.stdout.isatty():
+    if _stdout_is_tty():
         err.print("[yellow]Shell integration is not loaded, so this terminal was not switched.[/yellow]\n"
                   "Add this to ~/.zshrc:  [cyan]eval \"$(awsm shell-init)\"[/cyan]")
     print(UNSET_ENV_CREDS)
     print(f"export AWS_PROFILE={shlex.quote(name)}")
     left = _fmt_left(store.remaining(name)) if acc.get("mfa_arn") else "no MFA"
     err.print(f"[green]✓[/green] [bold]{name}[/bold] ({acc['account_id']}, {acc['region']}, {left})")
+
+
+@app.command("default")
+def default_(
+    name: Optional[str] = typer.Argument(None, help="Account to use as \\[default]"),
+    reset: bool = typer.Option(False, "--reset", help="Restore your original \\[default] profile"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before replacing \\[default]"),
+):
+    """Point \\[default] at an account, for tools that don't see AWS_PROFILE (IDEs, GUI apps, cron)."""
+    if reset:
+        if name:
+            _fail("--reset doesn't take an account name")
+        if awsfiles.reset_default():
+            err.print("[green]✓[/green] Original \\[default] profile restored")
+        else:
+            err.print("[dim]\\[default] isn't managed by awsm, nothing to reset[/dim]")
+        return
+    if name is None:
+        current = awsfiles.get_default()
+        if current:
+            out.print(current)
+        else:
+            err.print("[dim]\\[default] isn't managed by awsm. Set it with: awsm default NAME[/dim]")
+        return
+    _make_default(name, _require(name), yes)
 
 
 @app.command()
@@ -337,6 +431,7 @@ def ls():
         err.print("No accounts yet. Add one: [cyan]awsm add NAME[/cyan]")
         return
     active = os.environ.get("AWS_PROFILE")
+    default_name = awsfiles.get_default()
     t = Table(box=None, header_style="bold", pad_edge=False)
     for col in ("", "NAME", "ACCOUNT", "REGION", "MFA", "SESSION"):
         t.add_column(col)
@@ -349,6 +444,8 @@ def ls():
         else:
             sess, mfa = "[dim]static key[/dim]", "[dim]-[/dim]"
         mark = "[yellow]*[/yellow]" if name == active else ""
+        if name == default_name:
+            sess += "  [cyan](default)[/cyan]"
         t.add_row(mark, f"[bold]{name}[/bold]" if mark else name, a["account_id"], a["region"], mfa, sess)
     out.print(t)
 
@@ -397,7 +494,7 @@ def rm(name: str, yes: bool = typer.Option(False, "--yes", "-y")):
 
     _require(name)
     if not yes:
-        typer.confirm(f"Remove '{name}' and its keychain entry?", abort=True, err=True)
+        _confirm(f"Remove '{name}' and its keychain entry?")
     secrets.delete(name)
     store.delete_session(name)
     accounts = store.load_accounts()
@@ -405,6 +502,9 @@ def rm(name: str, yes: bool = typer.Option(False, "--yes", "-y")):
     store.save_accounts(accounts)
     if awsfiles.profile_state(name) == "managed":
         awsfiles.uninstall_profile(name)
+    if awsfiles.get_default() == name:
+        awsfiles.reset_default()
+        err.print("[green]✓[/green] It was the \\[default] profile; original \\[default] restored")
     if store.get_current() == name:
         store.set_current(None)
     err.print(f"[green]✓[/green] Removed {name}")
@@ -470,7 +570,7 @@ fi
 if [ -n "$ZSH_VERSION" ] && whence compdef >/dev/null 2>&1; then
   _awsm() {
     if (( CURRENT == 2 )); then
-      compadd use login logout ls whoami add rm rotate off shell-init
+      compadd use login logout ls whoami add rm rotate default off shell-init
     else
       compadd -- ${(f)"$(command awsm _names 2>/dev/null)"}
     fi

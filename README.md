@@ -46,7 +46,7 @@ $ awsm
 
 - **One MFA prompt per account per session.** Sessions are cached separately for each account and last 1.5 hours by default. Pass `-d 8h` (up to `36h`) for longer.
 - **Works with every AWS tool.** Each account is a standard AWS profile, so the AWS CLI, Terraform, kubectl and any SDK pick up credentials on their own.
-- **Leaves your config alone.** awsm never touches `[default]`, SSO or other profiles in `~/.aws/config`.
+- **Leaves your config alone.** awsm never touches `[default]`, SSO or other profiles in `~/.aws/config`, unless you ask it to manage `[default]` with `awsm default`.
 - **Keys stay out of plain text.** Long-term access keys live in the OS keychain.
 - **Each terminal is independent.** Every terminal can be on a different account.
 - **Catches config mistakes early.** awsm checks that the MFA device belongs to the same account as the keys before saving anything.
@@ -145,9 +145,10 @@ If a profile with the same name already exists in `~/.aws/config` (for example a
 |---|---|
 | `awsm` / `awsm ls` | List accounts and remaining session time (`*` = active in this shell) |
 | `awsm add NAME` | Add an account |
-| `awsm use NAME` | Switch this shell to NAME, logging in first if needed |
+| `awsm use NAME` | Switch this shell to NAME, logging in first if needed. `-g` also makes it the `[default]` profile |
 | `awsm login [NAME...]` | Start MFA sessions. With several names, asks for one code per account |
 | `awsm off` | Unset `AWS_PROFILE` in this shell |
+| `awsm default [NAME]` | Show or set the account behind `[default]`. `--reset` restores your original `[default]` |
 | `awsm whoami [NAME]` | Show the identity AWS sees (`sts:GetCallerIdentity`) |
 | `awsm logout [NAME...]` / `--all` | Drop cached sessions |
 | `awsm rotate [NAME]` | Create a new access key, store it, delete the old one |
@@ -213,7 +214,24 @@ Don't add `mfa_serial` to the role profile. If you do, the AWS CLI asks for a co
     docker run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
     amazon/aws-cli sts get-caller-identity
   ```
-- **IDE plugins, GUI apps and cron jobs** don't read your shell. Set the profile name in the tool's own settings, or put `AWS_PROFILE=acme-prod` in the job.
+- **IDE plugins, GUI apps and cron jobs** don't read your shell. Set the profile name in the tool's own settings, put `AWS_PROFILE=acme-prod` in the job, or make the account your `[default]` profile (below).
+
+### Using an account as the default profile
+
+Tools that don't get `AWS_PROFILE` fall back to `[default]`. awsm can point `[default]` at one of your accounts:
+
+```bash
+awsm default acme-prod        # [default] now uses acme-prod
+awsm use acme-staging -g      # switch this shell and make it the default in one go
+awsm default                  # which account is the default?
+awsm default --reset          # put your original [default] back
+```
+
+- **Your original `[default]` is kept.** The first time, awsm backs up your existing `[default]` from both `~/.aws/config` and `~/.aws/credentials` (for example an SSO, `aws login` or static key setup) and asks before replacing it. `awsm default --reset` restores it exactly. Settings that don't affect credentials, such as `output`, stay in place.
+- **Region follows the account.** Switching the default also updates the default region.
+- **Shells are unaffected.** A shell with `AWS_PROFILE` set keeps using that account. New shells still start on your last `awsm use` choice.
+- **Removing the account restores the original.** If you `awsm rm` the default account, your original `[default]` comes back automatically.
+- **Tools outside your shell can't prompt for MFA.** Run `awsm login` (or `awsm use`) first, and consider a longer session such as `-d 8h` so your IDE doesn't lose access mid-day.
 
 ## Files
 
@@ -222,6 +240,7 @@ Don't add `mfa_serial` to the role profile. If you do, the AWS CLI asks for a co
 | OS keychain, service `awsm` | Long-term access key and secret |
 | `~/.config/awsm/accounts.json` | Account name, account ID, region, MFA ARN (no secrets) |
 | `~/.config/awsm/current` | Last account selected with `awsm use` |
+| `~/.config/awsm/default-backup.json` | Your original `[default]` sections while awsm manages `[default]` (mode 0600; may contain the static keys that were there) |
 | `~/.cache/awsm/<name>.json` | Cached MFA session (mode 0600) |
 | `~/.aws/config` | `[profile <name>]` sections created by awsm |
 | `~/.aws/*.awsm.bak` | Copy of the file before awsm's last change |
@@ -262,7 +281,10 @@ Developed and tested on macOS with zsh. Keychain access uses [keyring](https://p
 git clone https://github.com/erendirek/awsm
 cd awsm
 uv tool install --editable .     # code changes apply without reinstalling
+uv run --group dev pytest        # run the test suite
 ```
+
+The tests run in a throwaway HOME with an in-memory keyring and fake AWS clients, so they never touch your real keychain, `~/.aws` or the network. Shell and AWS CLI integration tests run against real zsh, bash and `aws` when they are installed and are skipped otherwise.
 
 ```
 src/awsm/
@@ -272,6 +294,7 @@ src/awsm/
 ├── store.py      account metadata, session cache (stdlib only)
 ├── secrets.py    keychain access (keyring)
 └── awsfiles.py   targeted edits to ~/.aws/config and ~/.aws/credentials
+tests/            pytest suite (unit, CLI, real shell and AWS CLI integration)
 ```
 
 ## License
