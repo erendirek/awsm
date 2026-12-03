@@ -8,7 +8,7 @@ Log in to each account once. awsm caches every MFA session separately, so you ca
 
 ```bash
 # 1. Install
-uv tool install git+https://github.com/erendirek/awsm
+brew install erendirek/tap/awsm
 
 # 2. Hook it into your shell (put this at the end of ~/.zshrc or ~/.bashrc)
 eval "$(awsm shell-init)"
@@ -79,11 +79,17 @@ AWS CLI ──► awsm _creds acme-prod
 
 ## Installation
 
-Requires Python 3.10+.
+With [Homebrew](https://brew.sh) (macOS and Linux):
+
+```bash
+brew install erendirek/tap/awsm
+brew upgrade awsm        # later, to update
+```
+
+Or with any Python 3.10+ tool installer:
 
 ```bash
 uv tool install git+https://github.com/erendirek/awsm
-# or
 pipx install git+https://github.com/erendirek/awsm
 ```
 

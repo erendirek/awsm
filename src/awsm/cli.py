@@ -591,7 +591,20 @@ def _names():
     print("\n".join(sorted(store.load_accounts())))
 
 
+def _print_version(value: bool) -> None:
+    if value:
+        from awsm import __version__
+
+        print(f"awsm {__version__}")
+        raise typer.Exit()
+
+
 @app.callback(invoke_without_command=True)
-def _root(ctx: typer.Context):
+def _root(
+    ctx: typer.Context,
+    version: bool = typer.Option(
+        False, "--version", "-V", callback=_print_version, is_eager=True, help="Show the version and exit."
+    ),
+):
     if ctx.invoked_subcommand is None:
         ls()

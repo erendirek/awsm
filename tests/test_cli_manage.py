@@ -351,3 +351,19 @@ def test_use_help_lists_duration_examples(run):
     out = run("use", "-h").stdout
     for s in ("--duration", "-d", "8h", "default 1h30m", "--global", "-g", "--force", "--code"):
         assert s in out
+
+
+@pytest.mark.parametrize("flag", ["--version", "-V"])
+def test_version(run, flag):
+    from awsm import __version__
+
+    r = run(flag)
+    assert r.exit_code == 0 and r.stdout == f"awsm {__version__}\n"
+
+
+def test_version_matches_package_metadata():
+    from importlib.metadata import version
+
+    from awsm import __version__
+
+    assert version("awsm") == __version__
