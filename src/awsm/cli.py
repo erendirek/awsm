@@ -154,9 +154,13 @@ def _stdout_is_tty() -> bool:
     return sys.stdout.isatty()
 
 
-def _prompt_code(name: str) -> str:
+def _prompt_code(name: str, skippable: bool = False) -> Optional[str]:
+    """Ask for a 6-digit code. With skippable, an empty answer returns None."""
+    hint = " (Enter to skip)" if skippable else ""
     while True:
-        code = _ask(f"MFA code for {name}")
+        code = _ask(f"MFA code for {name}{hint}")
+        if skippable and not code:
+            return None
         if re.fullmatch(r"\d{6}", code):
             return code
         err.print("[yellow]Code must be 6 digits[/yellow]")
@@ -171,11 +175,15 @@ def _long_term(name: str) -> tuple[str, str]:
     return key
 
 
-def _do_login(name: str, acc: dict, code: Optional[str], duration: int) -> None:
+def _do_login(name: str, acc: dict, code: Optional[str], duration: int,
+              skippable: bool = False) -> None:
     from botocore.exceptions import BotoCoreError, ClientError
 
     key_id, secret = _long_term(name)
-    code = code or _prompt_code(name)
+    code = code or _prompt_code(name, skippable)
+    if code is None:
+        err.print(f"[dim]{name}: skipped[/dim]")
+        return
     sts = _client("sts", key_id, secret, acc["region"])
     try:
         r = sts.get_session_token(
@@ -341,13 +349,14 @@ def login(
     ),
     force: bool = typer.Option(False, "--force", "-f", help="Renew even if the session is still valid"),
 ):
-    """Start an MFA session. Several names = one code prompt per account."""
+    """Start an MFA session. Several names = one code prompt per account (Enter skips one)."""
     force = force or duration is not None
     names = names or [_resolve_name(None)]
     if code and len(names) > 1:
         _fail("--code can only be used with a single account")
-    for name in names:
-        acc = _require(name)
+    accounts = [(name, _require(name)) for name in names]  # catch typos before any prompt
+    failed = False
+    for name, acc in accounts:
         if not acc.get("mfa_arn"):
             err.print(f"[dim]{name}: no MFA configured, nothing to do[/dim]")
             continue
@@ -355,7 +364,12 @@ def login(
             err.print(f"[green]✓[/green] {name} already has a session "
                       f"({_fmt_left(store.remaining(name))} left, --force to renew)")
             continue
-        _do_login(name, acc, code, duration or DEFAULT_DURATION)
+        try:
+            _do_login(name, acc, code, duration or DEFAULT_DURATION, skippable=len(names) > 1)
+        except typer.Exit:  # already reported; the other accounts still get their turn
+            failed = True
+    if failed:
+        raise typer.Exit(1)
 
 
 @app.command()

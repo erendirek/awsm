@@ -93,6 +93,49 @@ def test_login_multiple_accounts_prompt_each(run, aws, make_account):
     assert "MFA code for b" not in r.stderr
 
 
+def test_login_multiple_accounts_enter_skips(run, aws, make_account):
+    for n in ("a", "b", "c"):
+        make_account(n)
+    r = run("login", "a", "b", "c", input="111111\n\n333333\n")
+    assert r.exit_code == 0, r.stderr
+    assert [c["TokenCode"] for c in sts_calls(aws)] == ["111111", "333333"]
+    assert "b: skipped" in r.stderr
+    assert store.load_session("b") is None and store.load_session("c")
+
+
+def test_login_multiple_accounts_continue_after_failure(run, aws, make_account):
+    make_account("a", key=None)
+    make_account("b")
+    r = run("login", "a", "b", input="222222\n")
+    assert r.exit_code == 1
+    assert "No access key in keychain for 'a'" in r.stderr
+    assert store.load_session("b")
+
+
+def test_login_multiple_accounts_continue_after_rejected_code(run, aws, make_account):
+    make_account("a")
+    make_account("b")
+    aws.errors["GetSessionToken"] = client_error("AccessDenied", "MultiFactorAuthentication failed")
+    r = run("login", "a", "b", input="111111\n222222\n")
+    assert r.exit_code == 1
+    assert [c["TokenCode"] for c in sts_calls(aws)] == ["111111", "222222"]
+
+
+def test_login_multiple_accounts_unknown_name_fails_before_prompting(run, aws, make_account):
+    make_account("a")
+    r = run("login", "a", "ghost", input="111111\n")
+    assert r.exit_code == 1
+    assert "Unknown account 'ghost'" in r.stderr
+    assert "MFA code" not in r.stderr and aws.calls == []
+
+
+def test_login_single_account_empty_code_reprompts(run, aws, make_account):
+    make_account("acme")
+    r = run("login", "acme", input="\n123456\n")
+    assert r.exit_code == 0
+    assert "Enter to skip" not in r.stderr and "Code must be 6 digits" in r.stderr
+
+
 def test_login_code_with_multiple_accounts_rejected(run, aws, make_account):
     make_account("a")
     make_account("b")
