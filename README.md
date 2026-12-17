@@ -155,6 +155,7 @@ If a profile with the same name already exists in `~/.aws/config` (for example a
 | `awsm login [NAME...]` | Start MFA sessions. With several names, asks for one code per account |
 | `awsm off` | Unset `AWS_PROFILE` in this shell |
 | `awsm default [NAME]` | Show or set the account behind `[default]`. `--reset` restores your original `[default]` |
+| `awsm duration [LENGTH]` | Show or set the default MFA session length (1h30m out of the box). `--reset` goes back to 1h30m |
 | `awsm whoami [NAME]` | Show the identity AWS sees (`sts:GetCallerIdentity`) |
 | `awsm logout [NAME...]` / `--all` | Drop cached sessions |
 | `awsm rotate [NAME]` | Create a new access key, store it, delete the old one |
@@ -173,6 +174,15 @@ awsm login acme-prod -f             # renew with the default length even if stil
 ```
 
 Durations accept `8h`, `90m`, `1h30m` or plain seconds.
+
+To change the default once instead of passing `-d` every time:
+
+```bash
+awsm duration 36h                   # every login and use from now on asks for 36h sessions
+awsm duration                       # show the current default
+```
+
+The setting lives in `~/.config/awsm/duration`, so it applies in every terminal, including ones opened before the change. `-d` still overrides it for one command.
 
 ## Using with other tools
 

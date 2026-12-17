@@ -81,6 +81,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "CACHE_DIR", cache)
     monkeypatch.setattr(store, "ACCOUNTS_FILE", cfg / "accounts.json")
     monkeypatch.setattr(store, "CURRENT_FILE", cfg / "current")
+    monkeypatch.setattr(store, "DURATION_FILE", cfg / "duration")
 
     # Wide consoles so assertions don't depend on line wrapping.
     monkeypatch.setenv("COLUMNS", "300")

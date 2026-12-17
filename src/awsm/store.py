@@ -2,6 +2,7 @@
 
 - ~/.config/awsm/accounts.json  non-secret metadata (name, account, region, mfa_arn)
 - ~/.config/awsm/current        last profile selected with `awsm use`
+- ~/.config/awsm/duration       default MFA session length in seconds (`awsm duration`)
 - ~/.cache/awsm/<name>.json     cached STS session (0600)
 - macOS Keychain (service "awsm") long-term access key + secret
 """
@@ -27,6 +28,7 @@ CONFIG_DIR = _xdg("XDG_CONFIG_HOME", ".config") / "awsm"
 CACHE_DIR = _xdg("XDG_CACHE_HOME", ".cache") / "awsm"
 ACCOUNTS_FILE = CONFIG_DIR / "accounts.json"
 CURRENT_FILE = CONFIG_DIR / "current"
+DURATION_FILE = CONFIG_DIR / "duration"
 
 
 def _ensure_dir(p: Path) -> None:
@@ -120,3 +122,20 @@ def set_current(name: str | None) -> None:
         CURRENT_FILE.unlink(missing_ok=True)
     else:
         _write_private(CURRENT_FILE, name + "\n")
+
+
+# ---------------------------------------------------------------- duration
+
+def get_duration() -> int | None:
+    """Saved default session length in seconds, or None (unset or unreadable)."""
+    try:
+        return int(DURATION_FILE.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def set_duration(seconds: int | None) -> None:
+    if seconds is None:
+        DURATION_FILE.unlink(missing_ok=True)
+    else:
+        _write_private(DURATION_FILE, f"{seconds}\n")

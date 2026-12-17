@@ -314,3 +314,86 @@ def test_logout_nothing_to_do_is_quiet(run, make_account):
     make_account("a")
     r = run("logout", "a")
     assert r.exit_code == 0 and r.stderr == ""
+
+
+# ---------------------------------------------------------------- saved default duration
+
+def test_duration_shows_builtin_default(run):
+    r = run("duration")
+    assert r.exit_code == 0 and r.stdout.strip() == "1h30m"
+
+
+@pytest.mark.parametrize("value,shown,seconds", [("36h", "36h", 129600), ("8h", "8h", 28800),
+                                                 ("1h30m", "1h30m", 5400), ("45m", "45m", 2700)])
+def test_duration_set_and_show(run, value, shown, seconds):
+    r = run("duration", value)
+    assert r.exit_code == 0, r.stderr
+    assert store.get_duration() == seconds
+    assert oct(store.DURATION_FILE.stat().st_mode & 0o777) == "0o600"
+    assert run("duration").stdout.strip() == shown
+
+
+def test_duration_rejects_bad_value_and_keeps_old(run):
+    run("duration", "8h")
+    r = run("duration", "37h")
+    assert r.exit_code == 2
+    assert store.get_duration() == 28800
+
+
+def test_duration_reset(run):
+    run("duration", "36h")
+    r = run("duration", "--reset")
+    assert r.exit_code == 0
+    assert store.get_duration() is None and not store.DURATION_FILE.exists()
+    assert run("duration").stdout.strip() == "1h30m"
+
+
+def test_duration_reset_takes_no_value(run):
+    assert run("duration", "8h", "--reset").exit_code == 1
+
+
+def test_login_uses_saved_default(run, aws, make_account):
+    make_account("acme")
+    run("duration", "36h")
+    r = run("login", "acme", "-c", "123456")
+    assert r.exit_code == 0, r.stderr
+    assert sts_calls(aws)[0]["DurationSeconds"] == 129600
+
+
+def test_use_uses_saved_default_when_session_expired(run, aws, make_account):
+    make_account("acme")
+    run("duration", "36h")
+    r = run("use", "acme", "-c", "123456")
+    assert r.exit_code == 0, r.stderr
+    assert sts_calls(aws)[0]["DurationSeconds"] == 129600
+
+
+def test_saved_default_does_not_renew_valid_session(run, aws, make_account):
+    make_account("acme", sess=session(hours=1))
+    run("duration", "36h")
+    assert run("use", "acme").exit_code == 0
+    assert run("login", "acme").exit_code == 0
+    assert sts_calls(aws) == []
+
+
+def test_duration_flag_beats_saved_default(run, aws, make_account):
+    make_account("acme")
+    run("duration", "36h")
+    run("login", "acme", "-d", "2h", "-c", "123456")
+    assert sts_calls(aws)[0]["DurationSeconds"] == 7200
+
+
+def test_force_renews_with_saved_default(run, aws, make_account):
+    make_account("acme", sess=session(hours=1))
+    run("duration", "8h")
+    run("login", "acme", "-f", "-c", "123456")
+    assert sts_calls(aws)[0]["DurationSeconds"] == 28800
+
+
+@pytest.mark.parametrize("content", ["junk\n", "", "60\n", "999999\n"])
+def test_unreadable_or_out_of_range_file_falls_back(run, aws, make_account, content):
+    make_account("acme")
+    store.DURATION_FILE.parent.mkdir(parents=True, exist_ok=True)
+    store.DURATION_FILE.write_text(content)
+    run("login", "acme", "-c", "123456")
+    assert sts_calls(aws)[0]["DurationSeconds"] == 5400

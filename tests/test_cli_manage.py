@@ -318,7 +318,7 @@ def test_shell_init(run, env):
     assert "compdef _awsm awsm" in out
     completion = next(l for l in out.splitlines() if l.strip().startswith("compadd use"))
     assert set(completion.split()[1:]) == {
-        "use", "login", "logout", "ls", "whoami", "add", "rm", "rotate", "default", "off", "shell-init"}
+        "use", "login", "logout", "ls", "whoami", "add", "rm", "rotate", "default", "duration", "off", "shell-init"}
 
 
 def test_names(run, make_account):

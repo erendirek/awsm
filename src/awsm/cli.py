@@ -38,7 +38,8 @@ UNSET_ENV_CREDS = "unset " + " ".join(ENV_CREDS)
 
 DEFAULT_DURATION = 90 * 60
 MIN_DURATION, MAX_DURATION = 900, 36 * 3600  # GetSessionToken limits for IAM users
-DURATION_HELP = "MFA session length, e.g. 8h, 90m, 1h30m or seconds (15m-36h, default 1h30m)"
+DURATION_HELP = ("MFA session length, e.g. 8h, 90m, 1h30m or seconds "
+                 "(15m-36h, default 1h30m or the one set with `awsm duration`)")
 _DURATION_RE = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$")
 
 
@@ -54,6 +55,19 @@ def _parse_duration(value: Optional[str]) -> Optional[int]:
     if not MIN_DURATION <= secs <= MAX_DURATION:
         raise typer.BadParameter("must be between 15m and 36h")
     return secs
+
+
+def _default_duration() -> int:
+    """The length `awsm duration` saved, else 1h30m. A value out of range is ignored."""
+    saved = store.get_duration()
+    if saved is not None and MIN_DURATION <= saved <= MAX_DURATION:
+        return saved
+    return DEFAULT_DURATION
+
+
+def _fmt_duration(secs: int) -> str:
+    h, m = divmod(secs // 60, 60)
+    return f"{h}h{m}m" if h and m else f"{h}h" if h else f"{m}m"
 
 
 # ---------------------------------------------------------------- helpers
@@ -355,7 +369,7 @@ def login(
             err.print(f"[green]✓[/green] {name} already has a session "
                       f"({_fmt_left(store.remaining(name))} left, --force to renew)")
             continue
-        _do_login(name, acc, code, duration or DEFAULT_DURATION)
+        _do_login(name, acc, code, duration or _default_duration())
 
 
 @app.command()
@@ -376,7 +390,7 @@ def use(
     acc = _require(name)
     renew = force or duration is not None
     if acc.get("mfa_arn") and (renew or not store.load_session(name)):
-        _do_login(name, acc, code, duration or DEFAULT_DURATION)
+        _do_login(name, acc, code, duration or _default_duration())
     if global_:
         _make_default(name, acc, yes=False)
     store.set_current(name)
@@ -412,6 +426,26 @@ def default_(
             err.print("[dim]\\[default] isn't managed by awsm. Set it with: awsm default NAME[/dim]")
         return
     _make_default(name, _require(name), yes)
+
+
+@app.command("duration")
+def duration_(
+    value: Optional[str] = typer.Argument(None, callback=_parse_duration, help="New default, e.g. 8h, 36h, 1h30m"),
+    reset: bool = typer.Option(False, "--reset", help="Go back to 1h30m"),
+):
+    """Show or set the default MFA session length for login and use."""
+    if reset:
+        if value:
+            _fail("--reset doesn't take a value")
+        store.set_duration(None)
+        err.print(f"[green]✓[/green] Default session length reset to {_fmt_duration(DEFAULT_DURATION)}")
+        return
+    if value is None:
+        out.print(_fmt_duration(_default_duration()))
+        return
+    store.set_duration(value)
+    err.print(f"[green]✓[/green] New sessions will last {_fmt_duration(value)} "
+              "(a session that is still valid keeps its length)")
 
 
 @app.command()
@@ -570,7 +604,7 @@ fi
 if [ -n "$ZSH_VERSION" ] && whence compdef >/dev/null 2>&1; then
   _awsm() {
     if (( CURRENT == 2 )); then
-      compadd use login logout ls whoami add rm rotate default off shell-init
+      compadd use login logout ls whoami add rm rotate default duration off shell-init
     else
       compadd -- ${(f)"$(command awsm _names 2>/dev/null)"}
     fi
