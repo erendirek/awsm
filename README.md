@@ -152,7 +152,7 @@ If a profile with the same name already exists in `~/.aws/config` (for example a
 | `awsm` / `awsm ls` | List accounts and remaining session time (`*` = active in this shell) |
 | `awsm add NAME` | Add an account |
 | `awsm use NAME` | Switch this shell to NAME, logging in first if needed. `-g` also makes it the `[default]` profile |
-| `awsm login [NAME...]` | Start MFA sessions. With several names, asks for one code per account |
+| `awsm login [NAME...]` | Start MFA sessions. With several names, asks for one code per account; press Enter to skip one |
 | `awsm off` | Unset `AWS_PROFILE` in this shell |
 | `awsm default [NAME]` | Show or set the account behind `[default]`. `--reset` restores your original `[default]` |
 | `awsm duration [LENGTH]` | Show or set the default MFA session length (1h30m out of the box). `--reset` goes back to 1h30m |
